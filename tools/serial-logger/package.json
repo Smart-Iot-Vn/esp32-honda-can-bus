@@ -1,0 +1,14 @@
+{
+  "name": "esp32-serial-logger",
+  "version": "1.0.0",
+  "description": "Live Serial Monitor & File Logger for ESP32-C3 Reader / Dashboard",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "reader": "node index.js --port COM9",
+    "dashboard": "node index.js --port COM10"
+  },
+  "dependencies": {
+    "serialport": "^13.0.0"
+  }
+}

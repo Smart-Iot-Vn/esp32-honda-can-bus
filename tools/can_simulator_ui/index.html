@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-C3 CAN Reader &amp; ESP-NOW Simulator</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- HEADER & CONNECTION BAR -->
+        <header class="app-header">
+            <div class="brand">
+                <span class="icon">⚡</span>
+                <h1>CAN READER SIMULATOR (ESP-NOW CH2)</h1>
+                <span class="badge">ESP32-C3 SUPER MINI</span>
+            </div>
+            <div class="connection-panel">
+                <div class="espnow-stats-pill" id="espnowStatsPill" title="Thống kê gói phát qua ESP-NOW Channel 2">
+                    <span class="pill-dot" id="espnowPillDot"></span>
+                    <span id="espnowStatsText">CH2 • 0 fps • TX 0</span>
+                </div>
+                <div class="serial-status">
+                    <span class="status-dot" id="statusDot"></span>
+                    <span id="statusText">Chưa kết nối</span>
+                </div>
+                <select id="baudRateSelect" class="styled-select">
+                    <option value="115200" selected>115200 bps</option>
+                    <option value="9600">9600 bps</option>
+                    <option value="38400">38400 bps</option>
+                    <option value="500000">500000 bps</option>
+                </select>
+                <button id="btnConnect" class="btn btn-primary">Kết nối Serial</button>
+            </div>
+        </header>
+
+        <!-- MAIN DASHBOARD CONTENT -->
+        <main class="dashboard-grid">
+            <!-- LEFT PANEL: VIRTUAL INSTRUMENT CLUSTER -->
+            <section class="card cluster-card">
+                <div class="card-header">
+                    <h2>ĐỒNG HỒ TÁP-LÔ XE (VIRTUAL CLUSTER)</h2>
+                    <div class="cluster-indicators">
+                        <span id="milIndicator" class="mil-lamp" title="Check Engine MIL">MIL</span>
+                        <span id="absIndicator" class="abs-lamp" title="Hệ thống phanh ABS">ABS</span>
+                        <span id="nowIndicator" class="now-lamp" title="Trạng thái phát ESP-NOW Channel 2">ESP-NOW</span>
+                    </div>
+                </div>
+                <div class="gauges-container">
+                    <div class="gauge-box rpm-gauge">
+                        <canvas id="rpmGaugeCanvas" width="300" height="300"></canvas>
+                        <div class="gauge-digital">
+                            <span id="digitalRpm">0</span>
+                            <small>RPM</small>
+                        </div>
+                    </div>
+                    <div class="gauge-box speed-gauge">
+                        <canvas id="speedGaugeCanvas" width="300" height="300"></canvas>
+                        <div class="gauge-digital">
+                            <span id="digitalSpeed">0</span>
+                            <small>KM/H</small>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- DIGITAL METERS GRID (8 THÔNG SỐ SH350i THỰC TẾ) -->
+                <div class="digital-meters-row">
+                    <div class="meter-item">
+                        <span class="meter-label">BƯỚM GA (TPS)</span>
+                        <span class="meter-value" id="meterTps">0.0 %</span>
+                        <div class="meter-bar-track">
+                            <div class="meter-bar-fill" id="tpsBarFill"></div>
+                        </div>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">ÁP SUẤT MAP</span>
+                        <span class="meter-value" id="meterMap">101 kPa</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">ĐÁNH LỬA SỚM</span>
+                        <span class="meter-value" id="meterTiming">0.0 °BTDC</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">TẢI ĐỘNG CƠ</span>
+                        <span class="meter-value" id="meterLoad">0 %</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">NHIỆT ĐỘ NƯỚC</span>
+                        <span class="meter-value" id="meterCoolant">45 °C</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">ĐIỆN ÁP ẮC QUY</span>
+                        <span class="meter-value" id="meterVoltage">12.5 V</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">BÙ XĂNG (STFT)</span>
+                        <span class="meter-value" id="meterStft">+0.0 %</span>
+                    </div>
+                    <div class="meter-item">
+                        <span class="meter-label">PHUN XĂNG (INJ)</span>
+                        <span class="meter-value" id="meterInj">0 us</span>
+                    </div>
+                </div>
+
+                <!-- MASTER THROTTLE & ENGINE START/STOP -->
+                <div class="master-throttle-card">
+                    <div class="throttle-control-layout">
+                        <!-- ENGINE START/STOP PUSH BUTTON -->
+                        <div class="engine-start-container">
+                            <button id="btnEngineStart" class="btn-engine-start" title="Khởi động / Tắt máy xe">
+                                <span class="engine-ring"></span>
+                                <span class="engine-icon">⚡</span>
+                                <span class="engine-text-top">ENGINE</span>
+                                <span class="engine-text-main" id="engineBtnStatus">START</span>
+                            </button>
+                            <span class="engine-sublabel" id="engineStatusDesc">ĐÃ TẮT MÁY</span>
+                        </div>
+
+                        <!-- MASTER THROTTLE -->
+                        <div class="throttle-slider-container">
+                            <div class="slider-header">
+                                <label for="sliderMasterThrottle" class="master-label">
+                                    <span class="throttle-badge">MÔ PHỎNG THỰC TẾ</span>
+                                    <span>🛵 <strong>TAY GA SỐ TỰ ĐỘNG (THROTTLE)</strong></span>
+                                </label>
+                                <span class="slider-value highlight-throttle" id="valMasterThrottle">0 % (Tắt máy)</span>
+                            </div>
+                            <div class="master-slider-track">
+                                <input type="range" id="sliderMasterThrottle" min="0" max="100" step="1" value="0" class="slider-master" disabled>
+                            </div>
+                            <div class="throttle-milestones">
+                                <span>Nhả ga (0%)</span>
+                                <span>Bắt côn (15%)</span>
+                                <span>Chạy phố (35%)</span>
+                                <span>Đường trường (65%)</span>
+                                <span>Hết ga (100%)</span>
+                            </div>
+                            <div class="throttle-options">
+                                <label class="sound-toggle-inline" title="Bật/Tắt âm thanh pô và tiếng máy">
+                                    <input type="checkbox" id="chkEngineSound" checked>
+                                    <span id="soundIcon">🔊</span>
+                                    <span>Âm thanh pô máy</span>
+                                </label>
+                                <label class="checkbox-inline">
+                                    <input type="checkbox" id="chkSpringReturn" checked>
+                                    <span>Lò xo tự hồi ga khi thả chuột</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- RIGHT PANEL: SIMULATION CONTROLS -->
+            <section class="card control-card">
+                <div class="card-header">
+                    <h2>ĐIỀU KHIỂN MÔ PHỎNG CAN / ESP-NOW</h2>
+                    <span class="subtext">Phát CanPacket (0xC5) tới Dashboard</span>
+                </div>
+
+                <!-- ESP-NOW & STREAM PROFILE CONFIG -->
+                <div class="espnow-config-row">
+                    <div class="espnow-profile-box">
+                        <label for="selectStreamProfile">Định dạng khung CAN phát qua ESP-NOW:</label>
+                        <select id="selectStreamProfile" class="styled-select">
+                            <option value="HONDA_UDS" selected>Honda SH350i (UDS DID 0x0110 + OBD-II 29-bit)</option>
+                            <option value="OBD2_29BIT">OBD-II 29-bit ISO 15765-4 (0x18DAF110)</option>
+                            <option value="OBD2_11BIT">OBD-II 11-bit Standard (0x7E8)</option>
+                        </select>
+                    </div>
+                    <div class="espnow-toggles-group">
+                        <div class="espnow-tx-toggle" title="Bật/Tắt phát gói ESP-NOW Channel 2">
+                            <label class="switch">
+                                <input type="checkbox" id="chkEspNowTx" checked>
+                                <span class="slider round slider-cyan"></span>
+                            </label>
+                            <span>Phát ESP-NOW</span>
+                        </div>
+                        <div class="espnow-tx-toggle" title="Tiết kiệm điện: giảm công suất RF (2 dBm), giãn nhịp khi tĩnh để ESP32-C3 chạy mát">
+                            <label class="switch">
+                                <input type="checkbox" id="chkEcoMode" checked>
+                                <span class="slider round slider-cyan"></span>
+                            </label>
+                            <span>Eco (Mát)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- PRESET BUTTONS -->
+                <div class="control-group">
+                    <label>Kịch bản vận hành xe (Presets):</label>
+                    <div class="preset-grid">
+                        <button class="btn btn-preset" data-preset="idle">Nổ Galanti (Idle)</button>
+                        <button class="btn btn-preset" data-preset="cruise">Chạy đều (60 km/h)</button>
+                        <button class="btn btn-preset" data-preset="accel">Tăng tốc gắt</button>
+                        <button class="btn btn-preset" data-preset="fault">Kích hoạt Lỗi DTC</button>
+                    </div>
+                </div>
+
+                <!-- SLIDERS -->
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderRpm">Vòng tua máy (RPM):</label>
+                        <span class="slider-value" id="valRpm">0 RPM</span>
+                    </div>
+                    <input type="range" id="sliderRpm" min="0" max="11000" step="50" value="0">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderSpeed">Vận tốc (Speed):</label>
+                        <span class="slider-value" id="valSpeed">0 km/h</span>
+                    </div>
+                    <input type="range" id="sliderSpeed" min="0" max="180" step="1" value="0">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderThrottle">Góc mở bướm ga (TPS):</label>
+                        <span class="slider-value" id="valThrottle">0 %</span>
+                    </div>
+                    <input type="range" id="sliderThrottle" min="0" max="100" step="0.5" value="0">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderCoolant">Nhiệt độ nước làm mát (ECT):</label>
+                        <span class="slider-value" id="valCoolant">45 °C</span>
+                    </div>
+                    <input type="range" id="sliderCoolant" min="20" max="130" step="1" value="45">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderVoltage">Điện áp ắc quy (Voltage):</label>
+                        <span class="slider-value" id="valVoltage">12.5 V</span>
+                    </div>
+                    <input type="range" id="sliderVoltage" min="9.0" max="15.0" step="0.1" value="12.5">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderMap">Áp suất cổ hút (MAP Sensor):</label>
+                        <span class="slider-value" id="valMap">101 kPa</span>
+                    </div>
+                    <input type="range" id="sliderMap" min="20" max="120" step="1" value="101">
+                </div>
+
+                <div class="control-group">
+                    <div class="slider-header">
+                        <label for="sliderTiming">Góc đánh lửa sớm (Timing Advance):</label>
+                        <span class="slider-value" id="valTiming">0.0 °BTDC</span>
+                    </div>
+                    <input type="range" id="sliderTiming" min="-10.0" max="45.0" step="0.5" value="0.0">
+                </div>
+
+                <!-- MIL & DTC SELECTION -->
+                <div class="control-group dtc-row">
+                    <div class="dtc-toggle">
+                        <label class="switch">
+                            <input type="checkbox" id="chkMil">
+                            <span class="slider round"></span>
+                        </label>
+                        <span>Đèn Check Engine (MIL)</span>
+                    </div>
+                    <div class="dtc-select-box">
+                        <label for="selectDtc">Mã lỗi DTC (gửi qua Mode 03/07 &amp; Freeze Frame Mode 02):</label>
+                        <select id="selectDtc" class="styled-select">
+                            <option value="NONE">-- Không có mã lỗi (Bình thường) --</option>
+                            <optgroup label="🔴 Phanh ABS &amp; Hệ thống bám đường HSTC">
+                                <option value="C0031">C0031 - Cảm biến tốc độ bánh trước (Front WSS)</option>
+                                <option value="C0034">C0034 - Cảm biến tốc độ bánh sau (Rear WSS)</option>
+                                <option value="C0020">C0020 - Mô-tơ bơm thủy lực ABS (Pump Motor)</option>
+                                <option value="C006B">C006B - Kiểm soát lực kéo HSTC (Traction)</option>
+                            </optgroup>
+                            <optgroup label="🌐 Mạng truyền thông CAN Bus">
+                                <option value="U0121">U0121 - Mất kết nối CAN Module ABS</option>
+                                <option value="U0100">U0100 - Mất kết nối CAN ECU Động cơ</option>
+                            </optgroup>
+                            <optgroup label="⚙️ Cảm biến Động cơ PGM-FI (Nháy đèn MIL)">
+                                <option value="P0115">P0115 - Cảm biến nhiệt độ nước ECT (Nháy 7)</option>
+                                <option value="P0108">P0108 - Cảm biến áp suất khí nạp MAP (Nháy 1)</option>
+                                <option value="P0120">P0120 - Cảm biến góc bướm ga TPS (Nháy 8)</option>
+                                <option value="P0113">P0113 - Cảm biến nhiệt khí nạp IAT (Nháy 9)</option>
+                                <option value="P0135">P0135 - Cảm biến Oxy O2 Sensor (Nháy 21)</option>
+                                <option value="P0500">P0500 - Cảm biến tốc độ xe VSS (Nháy 11)</option>
+                                <option value="P0335">P0335 - Cảm biến trục khuỷu CKP (Nháy 5)</option>
+                                <option value="P0562">P0562 - Điện áp bình ắc quy thấp (Low Volt)</option>
+                            </optgroup>
+                            <optgroup label="🔑 Hệ thống Khóa thông minh SmartKey">
+                                <option value="B2799">B2799 - Lỗi giao tiếp khóa từ SmartKey</option>
+                            </optgroup>
+                        </select>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- BOTTOM PANEL: TRAFFIC MONITOR -->
+        <section class="card terminal-card">
+            <div class="card-header">
+                <h2>GIÁM SÁT ESP32-C3 READER SIMULATOR &amp; ESP-NOW (TRAFFIC MONITOR)</h2>
+                <div class="terminal-actions">
+                    <label class="autoscroll-toggle">
+                        <input type="checkbox" id="chkAutoScroll" checked> Tự động cuộn
+                    </label>
+                    <button id="btnClearLog" class="btn btn-sm">Xóa log</button>
+                </div>
+            </div>
+            <div class="terminal-body" id="terminalLog"></div>
+            <div class="terminal-input-bar">
+                <input type="text" id="txtCommand" placeholder="Nhập lệnh tới ESP32-C3 (ví dụ: stat, rawlog on, #SET RPM 3500, #PRESET cruise)...">
+                <button id="btnSend" class="btn btn-secondary">Gửi lệnh</button>
+            </div>
+        </section>
+    </div>
+
+    <!-- MODULAR SCRIPTS -->
+    <script src="js/serial_service.js"></script>
+    <script src="js/gauge_cluster.js"></script>
+    <script src="js/engine_audio.js"></script>
+    <script src="js/simulation_controller.js"></script>
+    <script src="js/main.js"></script>
+</body>
+</html>
