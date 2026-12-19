@@ -316,7 +316,7 @@ void S3DashboardNode::update() {
         const S3GpsData &gd = _gps.getData();
         static uint8_t s_gpsLogTick = 0;
         if (model.hasDecodedTelemetry && model.telemetry.busConnected) {
-            LOG_I(TAG, "[LIVE %lufps] RPM=%4u | SPD=%3u | TPS=%2u%% | ECT=%dC | BAT=%.1fV | DTC=%u | GPS=%s(%u)",
+            LOG_I(TAG, "[LIVE %lufps] RPM=%4u | SPD=%3u | TPS=%2u%% | ECT=%dC | BAT=%.1fV | DTC=%u | GPS=%s(u%u/v%u/%udB)",
                   static_cast<unsigned long>(model.fps),
                   static_cast<unsigned>(model.telemetry.rpm),
                   static_cast<unsigned>(model.telemetry.speed),
@@ -325,17 +325,28 @@ void S3DashboardNode::update() {
                   model.telemetry.batteryVolt,
                   static_cast<unsigned>(model.dtcCount),
                   gd.hasFix ? "FIX" : (gd.connected ? "NOFX" : "OFF"),
-                  static_cast<unsigned>(gd.satellites));
+                  static_cast<unsigned>(gd.satellites),
+                  static_cast<unsigned>(gd.satellitesInView),
+                  static_cast<unsigned>(gd.maxSnr));
         } else if ((++s_gpsLogTick % 3U) == 0) {
-            LOG_I(TAG, "[GPS] %s | Port=RX:%d TX:%d @%lu | Bytes=%lu | NMEA=%lu | Sat=%u | Fix=%s",
+            const char *modeStr = (gd.fixMode == 3) ? "3D" : (gd.fixMode == 2) ? "2D" : (gd.fixMode == 1) ? "NO" : "--";
+            LOG_I(TAG, "[GPS] %s | Port=RX:%d TX:%d @%lu | Bytes=%lu | NMEA=%lu (Err=%lu) | Sat=u%u/v%u SNR=%udB %s | Fix=%s | UTC=%02u:%02u:%02u%s",
                   gd.connected ? "CONNECTED" : "WAITING",
                   gd.activeRxPin,
                   gd.activeTxPin,
                   static_cast<unsigned long>(gd.activeBaud),
                   static_cast<unsigned long>(gd.rxBytes),
                   static_cast<unsigned long>(gd.rxSentences),
+                  static_cast<unsigned long>(gd.badChecksumCount),
                   static_cast<unsigned>(gd.satellites),
-                  gd.hasFix ? "YES" : "NO");
+                  static_cast<unsigned>(gd.satellitesInView),
+                  static_cast<unsigned>(gd.maxSnr),
+                  modeStr,
+                  gd.hasFix ? "YES" : "NO",
+                  static_cast<unsigned>(gd.utcHour),
+                  static_cast<unsigned>(gd.utcMin),
+                  static_cast<unsigned>(gd.utcSec),
+                  gd.hasTime ? "" : "(--)");
         }
     }
 }
@@ -626,7 +637,7 @@ void S3DashboardNode::executeSerialCommand(const char *cmd) {
         LOG_I(TAG, "  zoom <4..18>     : Dat muc zoom ban do");
         LOG_I(TAG, "  wifi <ssid> <pw> : Luu WiFi NVS cho che do Sync Map");
         LOG_I(TAG, "  sync             : Bat/tat che do WiFi Sync Map");
-        LOG_I(TAG, "  gps              : Xem chi tiet GPS NMEA");
+        LOG_I(TAG, "  gps [raw on|off] : Xem chi tiet GPS NMEA / bat tat dump raw");
         LOG_I(TAG, "  dtc / clear_dtc  : Doc / xoa ma loi DTC");
         LOG_I(TAG, "  freeze           : Doc Freeze Frame Mode 02");
         LOG_I(TAG, "  rot / bright     : Dao chieu 180 / doi do sang");
@@ -687,16 +698,48 @@ void S3DashboardNode::executeSerialCommand(const char *cmd) {
         }
     } else if (strcmp(cmd, "sync") == 0) {
         toggleWifiSync();
+    } else if (strcmp(cmd, "gps raw") == 0) {
+        bool next = !_gps.isRawLogEnabled();
+        _gps.setRawLogEnabled(next);
+        LOG_I(TAG, "[GPS] Raw NMEA dump = %s", next ? "ON" : "OFF");
+    } else if (strcmp(cmd, "gps raw on") == 0) {
+        _gps.setRawLogEnabled(true);
+        LOG_I(TAG, "[GPS] Raw NMEA dump = ON");
+    } else if (strcmp(cmd, "gps raw off") == 0) {
+        _gps.setRawLogEnabled(false);
+        LOG_I(TAG, "[GPS] Raw NMEA dump = OFF");
     } else if (strcmp(cmd, "gps") == 0) {
         const S3GpsData &gd = _gps.getData();
-        LOG_I(TAG, "[GPS] Conn=%d Fix=%d Port=RX:%d/TX:%d@%lu Bytes=%lu NMEA=%lu Sat=%u HDOP=%.1f Lat=%.6f Lon=%.6f Spd=%.1f Alt=%.1f Pts=%u",
-              gd.connected ? 1 : 0, gd.hasFix ? 1 : 0,
+        const char *modeStr = (gd.fixMode == 3) ? "3D" : (gd.fixMode == 2) ? "2D" : (gd.fixMode == 1) ? "NO_FIX" : "UNKNOWN";
+        LOG_I(TAG, "[GPS] Conn=%d Fix=%d (%s) Lock=%d Port=RX:%d/TX:%d@%lu Raw=%s",
+              gd.connected ? 1 : 0, gd.hasFix ? 1 : 0, modeStr,
+              gd.portLocked ? 1 : 0,
               gd.activeRxPin, gd.activeTxPin, static_cast<unsigned long>(gd.activeBaud),
+              _gps.isRawLogEnabled() ? "ON" : "OFF");
+        LOG_I(TAG, "[GPS] Bytes=%lu NMEA=%lu BadChk=%lu (RMC=%lu GGA=%lu GSV=%lu GSA=%lu)",
               static_cast<unsigned long>(gd.rxBytes),
               static_cast<unsigned long>(gd.rxSentences),
-              static_cast<unsigned>(gd.satellites), gd.hdop,
+              static_cast<unsigned long>(gd.badChecksumCount),
+              static_cast<unsigned long>(gd.rmcCount),
+              static_cast<unsigned long>(gd.ggaCount),
+              static_cast<unsigned long>(gd.gsvCount),
+              static_cast<unsigned long>(gd.gsaCount));
+        LOG_I(TAG, "[GPS] SatUsed=%u SatInView=%u MaxSNR=%udB HDOP=%.1f UTC=%02u:%02u:%02u%s",
+              static_cast<unsigned>(gd.satellites),
+              static_cast<unsigned>(gd.satellitesInView),
+              static_cast<unsigned>(gd.maxSnr),
+              gd.hdop,
+              static_cast<unsigned>(gd.utcHour),
+              static_cast<unsigned>(gd.utcMin),
+              static_cast<unsigned>(gd.utcSec),
+              gd.hasTime ? "" : "(none)");
+        LOG_I(TAG, "[GPS] Lat=%.6f Lon=%.6f Spd=%.1fkm/h Alt=%.1fm Pts=%u",
               gd.latitude, gd.longitude, gd.speedKmh, gd.altitudeM,
               static_cast<unsigned>(_gps.getTrackCount()));
+        if (_gps.getLastRmc()[0] != '\0') LOG_I(TAG, "[GPS] Last RMC: %s", _gps.getLastRmc());
+        if (_gps.getLastGga()[0] != '\0') LOG_I(TAG, "[GPS] Last GGA: %s", _gps.getLastGga());
+        if (_gps.getLastGsa()[0] != '\0') LOG_I(TAG, "[GPS] Last GSA: %s", _gps.getLastGsa());
+        if (_gps.getLastTxt()[0] != '\0') LOG_I(TAG, "[GPS] Last TXT: %s", _gps.getLastTxt());
     } else if (strcmp(cmd, "dtc") == 0) {
         triggerReadDtcs();
     } else if (strcmp(cmd, "clear_dtc") == 0) {

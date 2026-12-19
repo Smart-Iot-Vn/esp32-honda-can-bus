@@ -1441,9 +1441,12 @@ void S3DashboardUI::drawMapControlPanel(const CanDashboardModel &model, const S3
     _gfx->setTextSize(1);
     _gfx->setTextColor(gps.hasFix ? kColGreen : (gps.connected ? kColAmber : kColRed));
     _gfx->setCursor(kMapPanelX + 6, 160);
-    _gfx->printf("SAT:%u %s",
+    const char *fixTxt = gps.hasFix ? ((gps.fixMode == 2) ? "2D" : "3D")
+                                    : (gps.connected ? "WAIT" : "OFF");
+    _gfx->printf("SAT:%u/%u %s",
                  static_cast<unsigned>(gps.satellites),
-                 gps.hasFix ? "3D" : (gps.connected ? "WAIT" : "OFF"));
+                 static_cast<unsigned>(gps.satellitesInView),
+                 fixTxt);
 
     _gfx->setTextColor(gps.hasFix ? kColWhite : kColDim);
     _gfx->setCursor(kMapPanelX + 6, 176);
@@ -1754,16 +1757,35 @@ void S3DashboardUI::drawDebugScreen(const CanDashboardModel &model, const S3GpsD
     printKv(2, 4, kColWhite, "TRIP: %.1fkm", model.tripKm);
 
     printKv(3, 0, gps.hasFix ? kColGreen : (gps.connected ? kColAmber : kColRed),
-            "GPS : %s(%u)", gps.hasFix ? "FIX" : (gps.connected ? "NOFX" : "OFF"),
-            static_cast<unsigned>(gps.satellites));
-    printKv(3, 1, gps.hasFix ? kColWhite : kColDim,
-            gps.hasFix ? "GSPD: %.0fkm/h" : "GSPD: --", gps.speedKmh);
-    printKv(3, 2, gps.hasFix ? kColWhite : kColDim,
-            gps.hasFix ? "LAT : %.4f" : "LAT : --", gps.latitude);
-    printKv(3, 3, gps.hasFix ? kColWhite : kColDim,
-            gps.hasFix ? "LON : %.4f" : "LON : --", gps.longitude);
-    printKv(3, 4, gps.hasFix ? kColWhite : kColDim,
-            gps.hasFix ? "ALT : %.0fm" : "ALT : --", gps.altitudeM);
+            "GPS : %s(%u/%u)", gps.hasFix ? "FIX" : (gps.connected ? "NOFX" : "OFF"),
+            static_cast<unsigned>(gps.satellites),
+            static_cast<unsigned>(gps.satellitesInView));
+    if (gps.hasFix) {
+        printKv(3, 1, kColWhite, "GSPD: %.0fkm/h", gps.speedKmh);
+        printKv(3, 2, kColWhite, "LAT : %.4f", gps.latitude);
+        printKv(3, 3, kColWhite, "LON : %.4f", gps.longitude);
+        printKv(3, 4, kColWhite, "ALT : %.0fm", gps.altitudeM);
+    } else {
+        printKv(3, 1, gps.maxSnr > 0 ? kColAmber : kColDim,
+                "SNR : %udB F:%u",
+                static_cast<unsigned>(gps.maxSnr),
+                static_cast<unsigned>(gps.fixMode));
+        printKv(3, 2, gps.badChecksumCount > 0 ? kColRed : kColTextDim,
+                "NMEA: %lu E:%lu",
+                static_cast<unsigned long>(gps.rxSentences),
+                static_cast<unsigned long>(gps.badChecksumCount));
+        if (gps.hasTime) {
+            printKv(3, 3, kColCyan, "UTC : %02u:%02u:%02u",
+                    static_cast<unsigned>(gps.utcHour),
+                    static_cast<unsigned>(gps.utcMin),
+                    static_cast<unsigned>(gps.utcSec));
+        } else {
+            printKv(3, 3, kColTextDim, "PORT: %d/%d",
+                    gps.activeRxPin, gps.activeTxPin);
+        }
+        printKv(3, 4, kColTextDim, "BYTE: %lu",
+                static_cast<unsigned long>(gps.rxBytes));
+    }
 }
 
 // =============================================================================

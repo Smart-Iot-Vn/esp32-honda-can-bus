@@ -57,10 +57,16 @@ size_t splitCsvFields(char *str, char **outFields, size_t maxFields) {
 S3GpsService::S3GpsService()
     : _serial(1),
       _initialized(false),
+      _rawLogEnabled(false),
       _data{},
       _trackRing(nullptr),
       _trackHead(0),
       _trackCount(0),
+      _gsvTalkers{},
+      _lastRmc{0},
+      _lastGga{0},
+      _lastGsa{0},
+      _lastTxt{0},
       _lineBuf{0},
       _lineLen(0),
       _lastByteMs(0),
@@ -85,6 +91,19 @@ void S3GpsService::openUartProfile(int rxPin, int txPin, uint32_t baud) {
     _data.activeTxPin = txPin;
     _data.activeBaud = baud;
     _data.rxBytes = 0;
+    _data.badChecksumCount = 0;
+    _data.rmcCount = 0;
+    _data.ggaCount = 0;
+    _data.gsvCount = 0;
+    _data.gsaCount = 0;
+    _data.satellitesInView = 0;
+    _data.maxSnr = 0;
+    _data.fixMode = 0;
+    memset(_gsvTalkers, 0, sizeof(_gsvTalkers));
+    _lastRmc[0] = '\0';
+    _lastGga[0] = '\0';
+    _lastGsa[0] = '\0';
+    _lastTxt[0] = '\0';
     _serial.setRxBufferSize(1024);
     _serial.begin(baud, SERIAL_8N1, rxPin, txPin);
     _probeStartMs = millis();
@@ -112,6 +131,11 @@ bool S3GpsService::begin(int rxPin, int txPin, uint32_t baud) {
     memset(_trackRing, 0, allocBytes);
 
     memset(&_data, 0, sizeof(_data));
+    memset(_gsvTalkers, 0, sizeof(_gsvTalkers));
+    _lastRmc[0] = '\0';
+    _lastGga[0] = '\0';
+    _lastGsa[0] = '\0';
+    _lastTxt[0] = '\0';
     _trackHead = 0;
     _trackCount = 0;
     _lineLen = 0;
@@ -226,7 +250,11 @@ void S3GpsService::update(uint32_t now) {
     if (_data.connected && (_lastByteMs == 0 || (now - _lastByteMs > kConnTimeoutMs))) {
         _data.connected = false;
         _data.hasFix = false;
+        _data.fixMode = 0;
         _data.satellites = 0;
+        _data.satellitesInView = 0;
+        _data.maxSnr = 0;
+        memset(_gsvTalkers, 0, sizeof(_gsvTalkers));
     } else if (_data.hasFix && (_lastFixMs == 0 || (now - _lastFixMs > kFixTimeoutMs))) {
         _data.hasFix = false;
     }
@@ -242,12 +270,34 @@ bool S3GpsService::verifyChecksum(const char *line) const {
     if (star == nullptr) {
         return false;
     }
+    auto isHex = [](char c) -> bool {
+        return (c >= '0' && c <= '9') ||
+               (c >= 'A' && c <= 'F') ||
+               (c >= 'a' && c <= 'f');
+    };
+    if (!isHex(star[1]) || !isHex(star[2])) {
+        return false;
+    }
     uint8_t calc = 0;
     for (const char *p = line + 1; p < star; p++) {
         calc ^= static_cast<uint8_t>(*p);
     }
-    unsigned long expected = strtoul(star + 1, nullptr, 16);
+    char hexBuf[3] = { star[1], star[2], '\0' };
+    unsigned long expected = strtoul(hexBuf, nullptr, 16);
     return (calc == static_cast<uint8_t>(expected & 0xFFU));
+}
+
+int S3GpsService::talkerToIndex(const char *talker) {
+    if (talker == nullptr || strlen(talker) < 3) {
+        return 5;
+    }
+    if (talker[1] == 'G' && talker[2] == 'P') return 0; // GPS
+    if (talker[1] == 'G' && talker[2] == 'L') return 1; // GLONASS
+    if ((talker[1] == 'B' && talker[2] == 'D') ||
+        (talker[1] == 'G' && talker[2] == 'B')) return 2; // BeiDou
+    if (talker[1] == 'G' && talker[2] == 'A') return 3; // Galileo
+    if (talker[1] == 'G' && talker[2] == 'Q') return 4; // QZSS
+    return 5;                                            // GN / Other
 }
 
 bool S3GpsService::parseNmeaCoord(const char *coordStr, const char *hemiStr, bool isLon, double &outDeg) {
@@ -292,25 +342,127 @@ void S3GpsService::parseUtcTime(const char *timeStr, S3GpsData &data) {
 
 void S3GpsService::processLine(char *line, uint32_t now) {
     if (!verifyChecksum(line)) {
+        _data.badChecksumCount++;
+        if (_rawLogEnabled) {
+            LOG_W(TAG, "[NMEA BADCHK] %s", line);
+        }
         return;
+    }
+    if (_rawLogEnabled) {
+        LOG_I(TAG, "[NMEA] %s", line);
     }
     if (_data.rxSentences == 0) {
         LOG_I(TAG, "Nhan cau NMEA dau tien: %s", line);
     }
     _data.rxSentences++;
 
-    char *fields[20] = {nullptr};
-    size_t count = splitCsvFields(line, fields, 20);
+    char rawCopy[kNmeaLineMaxLen];
+    strncpy(rawCopy, line, sizeof(rawCopy) - 1);
+    rawCopy[sizeof(rawCopy) - 1] = '\0';
+
+    char *fields[24] = {nullptr};
+    size_t count = splitCsvFields(line, fields, 24);
     if (count < 2 || strlen(fields[0]) < 6) {
         return;
     }
 
     const char *sentenceType = fields[0] + 3;
     if (strcmp(sentenceType, "RMC") == 0) {
+        strncpy(_lastRmc, rawCopy, sizeof(_lastRmc) - 1);
+        _lastRmc[sizeof(_lastRmc) - 1] = '\0';
+        _data.rmcCount++;
         parseRmc(fields, count, now);
     } else if (strcmp(sentenceType, "GGA") == 0) {
+        strncpy(_lastGga, rawCopy, sizeof(_lastGga) - 1);
+        _lastGga[sizeof(_lastGga) - 1] = '\0';
+        _data.ggaCount++;
         parseGga(fields, count, now);
+    } else if (strcmp(sentenceType, "GSA") == 0) {
+        strncpy(_lastGsa, rawCopy, sizeof(_lastGsa) - 1);
+        _lastGsa[sizeof(_lastGsa) - 1] = '\0';
+        _data.gsaCount++;
+        parseGsa(fields, count);
+    } else if (strcmp(sentenceType, "GSV") == 0) {
+        _data.gsvCount++;
+        parseGsv(fields[0], fields, count);
+    } else if (strcmp(sentenceType, "TXT") == 0) {
+        if (strcmp(_lastTxt, rawCopy) != 0) {
+            strncpy(_lastTxt, rawCopy, sizeof(_lastTxt) - 1);
+            _lastTxt[sizeof(_lastTxt) - 1] = '\0';
+            if (!_rawLogEnabled) {
+                LOG_I(TAG, "[TXT] %s", _lastTxt);
+            }
+        }
     }
+}
+
+void S3GpsService::parseGsa(char **fields, size_t fieldCount) {
+    if (fieldCount < 3) {
+        return;
+    }
+    int mode = atoi(fields[2]);
+    if (mode >= 1 && mode <= 3) {
+        _data.fixMode = static_cast<uint8_t>(mode);
+    }
+    if (fieldCount > 16 && fields[16][0] != '\0') {
+        _data.hdop = static_cast<float>(atof(fields[16]));
+    }
+}
+
+void S3GpsService::parseGsv(const char *talker, char **fields, size_t fieldCount) {
+    if (fieldCount < 4) {
+        return;
+    }
+    int msgTotal = atoi(fields[1]);
+    int msgIdx = atoi(fields[2]);
+    int inView = atoi(fields[3]);
+    if (msgTotal <= 0 || msgIdx <= 0 || inView < 0) {
+        return;
+    }
+
+    int idx = talkerToIndex(talker);
+    GsvTalkerState &st = _gsvTalkers[idx];
+    if (msgIdx == 1) {
+        st.pendingMaxSnr = 0;
+    }
+
+    for (size_t i = 7; i < fieldCount; i += 4) {
+        if (fields[i] != nullptr && fields[i][0] != '\0') {
+            int snr = atoi(fields[i]);
+            if (snr > 0 && snr <= 99 && static_cast<uint8_t>(snr) > st.pendingMaxSnr) {
+                st.pendingMaxSnr = static_cast<uint8_t>(snr);
+            }
+        }
+    }
+
+    if (inView == 0) {
+        st.inView = 0;
+        st.maxSnr = 0;
+        st.pendingMaxSnr = 0;
+        st.seen = true;
+        updateGsvTotals();
+    } else if (msgIdx >= msgTotal) {
+        st.inView = (inView > 255) ? 255 : static_cast<uint8_t>(inView);
+        st.maxSnr = st.pendingMaxSnr;
+        st.seen = true;
+        updateGsvTotals();
+    }
+}
+
+void S3GpsService::updateGsvTotals() {
+    uint16_t totalView = 0;
+    uint8_t bestSnr = 0;
+    for (size_t i = 0; i < kMaxTalkers; i++) {
+        if (!_gsvTalkers[i].seen) {
+            continue;
+        }
+        totalView += _gsvTalkers[i].inView;
+        if (_gsvTalkers[i].maxSnr > bestSnr) {
+            bestSnr = _gsvTalkers[i].maxSnr;
+        }
+    }
+    _data.satellitesInView = (totalView > 255U) ? 255U : static_cast<uint8_t>(totalView);
+    _data.maxSnr = bestSnr;
 }
 
 void S3GpsService::parseRmc(char **fields, size_t fieldCount, uint32_t now) {
